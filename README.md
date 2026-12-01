@@ -1,4 +1,4 @@
-# OpenCold
+# Prospect Research
 
 CLI for company research. Finds companies that match an ideal customer profile (ICP) and enriches them with website facts and contact details.
 
