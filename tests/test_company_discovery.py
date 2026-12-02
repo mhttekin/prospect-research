@@ -1344,3 +1344,42 @@ class TestQuotedPhraseQuery:
     def test_single_word_icp_unchanged(self):
         queries = discovery.region_query_templates("timber", "Turkey")
         assert not any(q.startswith('"') for q in queries)
+
+
+class TestDirectQueryPriority:
+    def test_direct_queries_run_before_broad_queries(self):
+        queries = discovery.region_query_templates("industrial pump manufacturers", "Poland")
+        assert queries[0] == "industrial pump manufacturers Poland"
+
+    def test_direct_query_results_share_a_small_candidate_pool(self):
+        from opencold.discovery_search_models import SearchResult
+
+        searched = []
+
+        def search(query, num=10):
+            searched.append(query)
+            language = query.rsplit("::", 1)[-1] if "::" in query else "en"
+            return [
+                SearchResult("", f"https://result-{language}-{index}.com") for index in range(num)
+            ]
+
+        with (
+            patch(
+                "opencold.translator.translate",
+                side_effect=lambda text, target, source: f"{text}::{target}",
+            ),
+            patch("opencold.discovery_query.web_search", side_effect=search),
+        ):
+            candidates = discovery.discover_companies_by_query(
+                "box manufacturers", "Morocco", limit=3, target_langs=["fr", "ar"]
+            )
+        assert searched == [
+            "box manufacturers Morocco::fr",
+            "box manufacturers Morocco::ar",
+            "box manufacturers Morocco",
+        ]
+        assert [c.website for c in candidates] == [
+            "https://result-fr-0.com",
+            "https://result-ar-0.com",
+            "https://result-en-0.com",
+        ]

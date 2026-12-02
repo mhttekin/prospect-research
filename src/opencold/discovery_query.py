@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from itertools import zip_longest
 from urllib.parse import urlparse
 
@@ -23,6 +24,7 @@ def region_query_templates(icp: str, region: str) -> list[str]:
     icp = (icp or "").strip()
     region = (region or "").strip()
     templates = [
+        f"{icp} {region}".strip(),
         f"{icp} companies in {region}",
         f"list of {icp} in {region}",
         f"top {icp} {region}",
@@ -58,8 +60,7 @@ def _candidate_from_result(result: SearchResult, reason: str) -> CandidateCompan
 def _interleave_translations(texts: list[str], langs: list[str]) -> list[str]:
     """Round-robin interleave native translations (one list per business language)
     with the English originals, native-first, dropping blanks/dupes while preserving
-    order. So Morocco [fr, ar] yields fr[0], ar[0], en[0], fr[1], ar[1], en[1], … —
-    no single language starves the pool."""
+    order. So Morocco [fr, ar] yields fr[0], ar[0], en[0], fr[1], ar[1], en[1], …"""
     if not texts:
         return []
     lists: list[list[str]] = []
@@ -78,6 +79,13 @@ def _interleave_translations(texts: list[str], langs: list[str]) -> list[str]:
     return out
 
 
+def _query_candidates(query: str) -> Iterator[CandidateCompany]:
+    for result in web_search(query, num=10):
+        candidate = _candidate_from_result(result, f"search: {query}")
+        if candidate:
+            yield candidate
+
+
 def discover_companies_by_query(
     icp: str,
     region: str,
@@ -86,25 +94,27 @@ def discover_companies_by_query(
     target_langs: list[str] | None = None,
 ) -> list[CandidateCompany]:
     base = region_query_templates(icp, region)
-    extra = list(extra_queries or [])
     langs = list(target_langs or [])[:MAX_SEARCH_LANGS]
-    if langs:
-        # Native-language queries ("Türkiye'deki kereste firmaları" / "entreprises de
-        # recyclage au Maroc") surface real local SMEs that English queries bury under
-        # English directory spam. The region name is in every template, so a foreign
-        # same-language result (a French firm in a French Morocco search) is region-
-        # bounded here and rejected downstream by region_fit.
-        queries = _interleave_translations(base, langs)
-        queries += _interleave_translations(extra, langs)
-    else:
-        queries = list(base) + extra
+
+    def harvest() -> Iterator[CandidateCompany]:
+        direct = _interleave_translations(base[:1], langs)
+        # Give every language's direct query a chance before applying the pool limit.
+        # Keep each engine's result order within the language.
+        for batch in zip_longest(*(_query_candidates(query) for query in direct)):
+            for candidate in batch:
+                if candidate:
+                    yield candidate
+
+        seen_queries = set(direct)
+        for templates in (base[1:], extra_queries or []):
+            for query in _interleave_translations(templates, langs):
+                if query not in seen_queries:
+                    seen_queries.add(query)
+                    yield from _query_candidates(query)
+
     candidates: dict[str, CandidateCompany] = {}
-    for query in queries:
-        for result in web_search(query, num=10):
-            cand = _candidate_from_result(result, f"search: {query}")
-            if not cand:
-                continue
-            candidates.setdefault(normalize_domain(cand.website), cand)
-            if len(candidates) >= limit:
-                return list(candidates.values())
+    for candidate in harvest():
+        candidates.setdefault(normalize_domain(candidate.website), candidate)
+        if len(candidates) >= limit:
+            break
     return list(candidates.values())
